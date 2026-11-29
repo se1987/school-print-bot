@@ -98,9 +98,24 @@ def _duplicate_key(task: dict) -> tuple | None:
         "content",
         title,
         _normalize_text(task.get("description")),
-        # Gemini の出力は辞書のキー順が揃っている保証がないので、キーを並べ替えて比べる
-        json.dumps(task.get("dismissal_times") or [], sort_keys=True, ensure_ascii=False, default=str),
+        _dismissal_key(task.get("dismissal_times")),
     )
+
+
+def _dismissal_key(value) -> str:
+    """下校時刻を、辞書のキー順にも配列の並び順にも左右されない比較用の文字列にする
+
+    Gemini の出力はどちらの順番も揃っている保証がない。並べ替えるのは比較用の値だけで、
+    表示や保存に使う task["dismissal_times"] はそのまま。
+    """
+    def dump(v) -> str:
+        return json.dumps(v, sort_keys=True, ensure_ascii=False, default=str)
+
+    if not value:
+        return dump([])
+    if isinstance(value, list):
+        return dump(sorted(dump(item) for item in value))
+    return dump(value)
 
 
 def _consecutive_pairs(tasks: list[dict]) -> list[tuple[int, int]]:

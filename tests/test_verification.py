@@ -98,6 +98,18 @@ class TestConsecutiveDuplicate:
         warnings = check_tasks(tasks, today=TODAY)
         assert warnings[0] and warnings[1]
 
+    def test_dismissal_times_list_order_does_not_matter(self):
+        early = {"grades": "1〜4年", "time": "13:00"}
+        late = {"grades": "5年", "time": "13:30"}
+        tasks = [
+            _task(title="卒業式", due="2026-11-05", dismissal_times=[early, late]),
+            _task(title="卒業式", due="2026-11-06", dismissal_times=[late, early]),
+        ]
+        warnings = check_tasks(tasks, today=TODAY)
+        assert warnings[0] and warnings[1]
+        # 比較のために並べ替えても、元のデータ（表示順）は変えない
+        assert tasks[1]["dismissal_times"] == [late, early]
+
     def test_no_warning_when_description_differs_without_source(self):
         tasks = [
             _task(title="部活動", due="2026-11-05", description="平日練習"),
