@@ -6,6 +6,7 @@ Gemini の読み取りは表形式のプリント（学年だより等）で日�
 DB や外部 API には依存しない純粋関数のみ。
 """
 
+import json
 from datetime import date, timedelta
 
 from dates import WEEKDAYS_JA, format_date_ja, parse_iso_date, today_jst
@@ -97,7 +98,8 @@ def _duplicate_key(task: dict) -> tuple | None:
         "content",
         title,
         _normalize_text(task.get("description")),
-        repr(task.get("dismissal_times") or []),
+        # Gemini の出力は辞書のキー順が揃っている保証がないので、キーを並べ替えて比べる
+        json.dumps(task.get("dismissal_times") or [], sort_keys=True, ensure_ascii=False, default=str),
     )
 
 

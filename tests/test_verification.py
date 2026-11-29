@@ -90,6 +90,14 @@ class TestConsecutiveDuplicate:
         ]
         assert check_tasks(tasks, today=TODAY) == [[], []]
 
+    def test_dismissal_times_key_order_does_not_matter(self):
+        tasks = [
+            _task(title="部活動", due="2026-11-05", dismissal_times=[{"grades": "全学年", "time": "17:30"}]),
+            _task(title="部活動", due="2026-11-06", dismissal_times=[{"time": "17:30", "grades": "全学年"}]),
+        ]
+        warnings = check_tasks(tasks, today=TODAY)
+        assert warnings[0] and warnings[1]
+
     def test_no_warning_when_description_differs_without_source(self):
         tasks = [
             _task(title="部活動", due="2026-11-05", description="平日練習"),
