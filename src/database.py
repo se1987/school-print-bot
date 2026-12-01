@@ -341,7 +341,9 @@ def mark_task_reminded(task_id: int):
 def purge_old_records(cutoff: date) -> tuple[int, int]:
     """cutoff より前の古いタスクとプリントを物理削除する。Returns: (削除タスク数, 削除プリント数)
 
-    - tasks: due_date が cutoff より前のもの。日付のないタスクは作成日（JST）で判定する
+    - tasks: due_date が cutoff より前のもの。日付のないタスクと、due_date が正しい
+      YYYY-MM-DD でないタスク（Gemini の出力は文字列型しか検査していない）は作成日（JST）で判定する。
+      " 2027-05-01" のような値を文字列のまま比べると、未来の予定なのに古いと判定されてしまうため
     - prints: 作成日（JST）が cutoff より前で、紐づくタスクが1件も残っていないもの
       （未来の予定を含むプリントは、その予定が消えるまで検索できるよう残す）
     Google カレンダーの予定は保護者の記録として残すため、ここでは触らない。
@@ -350,8 +352,10 @@ def purge_old_records(cutoff: date) -> tuple[int, int]:
     with get_connection() as conn:
         tasks_deleted = conn.execute(
             """DELETE FROM tasks
-               WHERE (due_date IS NOT NULL AND due_date != '' AND due_date < ?)
-                  OR ((due_date IS NULL OR due_date = '') AND date(created_at, '+9 hours') < ?)""",
+               WHERE CASE
+                   WHEN date(due_date) = due_date THEN due_date < ?
+                   ELSE date(created_at, '+9 hours') < ?
+               END""",
             (cutoff_iso, cutoff_iso),
         ).rowcount
         prints_deleted = conn.execute(

@@ -82,7 +82,7 @@ Four SQLite tables (created in `database.py:init_db`; new columns are added via 
 
 `target_grades` and `dismissal_times` are stored as JSON strings to support multi-grade documents.
 
-**Data retention.** `database.purge_old_records(cutoff)` physically deletes tasks with `due_date` before the start of the previous school year (undated tasks: by `created_at` in JST) and prints created before it that no longer have any tasks. The current and previous school years are kept so `find_duplicate_task` still catches a re-sent print from last year (otherwise it would be re-registered to the calendar) and `全タスク` can look back. Google Calendar events are never touched. The job runs daily so a missed April 1 run catches up; with a fixed cutoff it is idempotent.
+**Data retention.** `database.purge_old_records(cutoff)` physically deletes tasks with `due_date` before the start of the previous school year (tasks with no `due_date` or a non-canonical one — Gemini output is only type-checked, and `" 2027-05-01"` would sort as old — are judged by `created_at` in JST) and prints created before it that no longer have any tasks. The current and previous school years are kept so `find_duplicate_task` still catches a re-sent print from last year (otherwise it would be re-registered to the calendar) and `全タスク` can look back. Google Calendar events are never touched. The job runs daily so a missed April 1 run catches up; with a fixed cutoff it is idempotent.
 
 ## Key Domain Logic
 
