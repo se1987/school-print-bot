@@ -4,6 +4,8 @@ database.py のテスト
 - 子ども CRUD
 """
 
+from datetime import date
+
 import database
 from database import (
     _extract_grade_number,
@@ -303,3 +305,62 @@ class TestIsCalendarEventShared:
         mark_task_registered(a, "evt")
         assert database.is_calendar_event_shared("evt", []) is True
         assert database.is_calendar_event_shared("evt_none", []) is False
+
+
+class TestPurgeOldRecords:
+    """前年度より前のタスク・プリントの削除"""
+
+    CUTOFF = date(2026, 4, 1)
+
+    def _print(self, created_at: str) -> int:
+        pid = save_print("U1", "本文", "要約")
+        with database.get_connection() as conn:
+            conn.execute("UPDATE prints SET created_at = ? WHERE id = ?", (created_at, pid))
+        return pid
+
+    def _task(self, print_id: int, due_date, created_at: str = "2027-01-01 00:00:00") -> int:
+        [tid] = save_tasks(print_id, "U1", [{"title": "t", "due_date": due_date}])
+        with database.get_connection() as conn:
+            conn.execute("UPDATE tasks SET created_at = ? WHERE id = ?", (created_at, tid))
+        return tid
+
+    def _task_ids(self) -> set[int]:
+        with database.get_connection() as conn:
+            return {r["id"] for r in conn.execute("SELECT id FROM tasks")}
+
+    def _print_ids(self) -> set[int]:
+        with database.get_connection() as conn:
+            return {r["id"] for r in conn.execute("SELECT id FROM prints")}
+
+    def test_deletes_tasks_due_before_cutoff(self, setup_db):
+        pid = self._print("2027-01-01 00:00:00")
+        old = self._task(pid, "2026-03-31")
+        boundary = self._task(pid, "2026-04-01")
+        assert database.purge_old_records(self.CUTOFF) == (1, 0)
+        assert self._task_ids() == {boundary}
+        assert old not in self._task_ids()
+
+    def test_undated_task_judged_by_created_at_in_jst(self, setup_db):
+        pid = self._print("2027-01-01 00:00:00")
+        # UTC 2026-03-31 14:59 = JST 3/31 23:59 → 削除
+        old = self._task(pid, None, created_at="2026-03-31 14:59:00")
+        # UTC 2026-03-31 15:00 = JST 4/1 0:00 → 残す
+        kept = self._task(pid, None, created_at="2026-03-31 15:00:00")
+        database.purge_old_records(self.CUTOFF)
+        assert self._task_ids() == {kept}
+        assert old not in self._task_ids()
+
+    def test_deletes_old_print_only_when_no_tasks_remain(self, setup_db):
+        emptied = self._print("2025-06-01 00:00:00")
+        self._task(emptied, "2025-07-01")
+        still_used = self._print("2025-06-01 00:00:00")
+        self._task(still_used, "2026-05-01")
+        recent = self._print("2026-04-01 00:00:00")
+        assert database.purge_old_records(self.CUTOFF) == (1, 1)
+        assert self._print_ids() == {still_used, recent}
+
+    def test_idempotent(self, setup_db):
+        pid = self._print("2025-06-01 00:00:00")
+        self._task(pid, "2025-07-01")
+        assert database.purge_old_records(self.CUTOFF) == (1, 1)
+        assert database.purge_old_records(self.CUTOFF) == (0, 0)

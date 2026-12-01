@@ -10,6 +10,7 @@ from apscheduler.schedulers.asyncio import AsyncIOScheduler
 from apscheduler.triggers.cron import CronTrigger
 
 import database as db
+from dates import fiscal_year_start
 
 logger = logging.getLogger(__name__)
 
@@ -237,6 +238,35 @@ async def advance_grades_april():
     logger.info("[Scheduler] %d 件の学年を処理しました", len(children))
 
 
+def _purge_cutoff(today: date) -> date:
+    """削除の境目 = 前年度の初日。今年度と前年度の分は残し、それより前を消す。
+
+    例: 2027-04-01〜2028-03-31 の間は 2026-04-01 が境目（2026年度・2027年度を保持）。
+    1年分の猶予を残すのは、去年のプリントを再送したときの重複判定（find_duplicate_task）と
+    「全タスク」での振り返りを効かせるため。
+    """
+    return date(fiscal_year_start(today).year - 1, 4, 1)
+
+
+def purge_old_records_job():
+    """前年度より前のタスク・プリントを削除する。
+
+    境目は4月1日にしか動かないが、毎日実行しておけば、その日にサーバーが止まっていても
+    翌日以降に追いつける（同じ境目で何度実行しても結果は変わらない）。
+    """
+    cutoff = _purge_cutoff(_jst_today())
+    try:
+        tasks_deleted, prints_deleted = db.purge_old_records(cutoff)
+    except Exception:
+        logger.exception("[Scheduler] 古いデータの削除に失敗しました")
+        return
+    if tasks_deleted or prints_deleted:
+        logger.info(
+            "[Scheduler] %s より前のデータを削除: タスク %d 件、プリント %d 件",
+            cutoff, tasks_deleted, prints_deleted,
+        )
+
+
 def start_scheduler():
     # 毎朝7時 JST
     scheduler.add_job(
@@ -250,6 +280,13 @@ def start_scheduler():
         advance_grades_april,
         CronTrigger(month=4, day=1, hour=9, minute=0, timezone=JST),
         id="advance_grades",
+        replace_existing=True,
+    )
+    # 毎日3時 JST（前年度より前のデータを削除）
+    scheduler.add_job(
+        purge_old_records_job,
+        CronTrigger(hour=3, minute=0, timezone=JST),
+        id="purge_old_records",
         replace_existing=True,
     )
     scheduler.start()

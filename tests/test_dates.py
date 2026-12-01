@@ -8,7 +8,7 @@ from datetime import date
 
 import pytest
 
-from dates import format_date_ja, parse_iso_date, weekday_ja
+from dates import fiscal_year_start, format_date_ja, parse_iso_date, weekday_ja
 
 TODAY = date(2026, 10, 31)
 
@@ -46,3 +46,14 @@ class TestFormatDateJa:
 
     def test_none_returns_empty(self):
         assert format_date_ja(None, today=TODAY) == ""
+
+
+class TestFiscalYearStart:
+    @pytest.mark.parametrize("d, expected", [
+        (date(2027, 4, 1), date(2027, 4, 1)),
+        (date(2027, 12, 31), date(2027, 4, 1)),
+        (date(2028, 1, 1), date(2027, 4, 1)),
+        (date(2028, 3, 31), date(2027, 4, 1)),
+    ])
+    def test_april_start(self, d, expected):
+        assert fiscal_year_start(d) == expected

@@ -9,6 +9,7 @@ import json
 import re
 from pathlib import Path
 from contextlib import contextmanager
+from datetime import date
 
 DB_PATH = Path(os.getenv("DB_PATH", "school_prints.db"))
 
@@ -336,6 +337,31 @@ def mark_task_reminded(task_id: int):
 
 
 # === 学年マッチングヘルパー ===
+
+def purge_old_records(cutoff: date) -> tuple[int, int]:
+    """cutoff より前の古いタスクとプリントを物理削除する。Returns: (削除タスク数, 削除プリント数)
+
+    - tasks: due_date が cutoff より前のもの。日付のないタスクは作成日（JST）で判定する
+    - prints: 作成日（JST）が cutoff より前で、紐づくタスクが1件も残っていないもの
+      （未来の予定を含むプリントは、その予定が消えるまで検索できるよう残す）
+    Google カレンダーの予定は保護者の記録として残すため、ここでは触らない。
+    """
+    cutoff_iso = cutoff.isoformat()
+    with get_connection() as conn:
+        tasks_deleted = conn.execute(
+            """DELETE FROM tasks
+               WHERE (due_date IS NOT NULL AND due_date != '' AND due_date < ?)
+                  OR ((due_date IS NULL OR due_date = '') AND date(created_at, '+9 hours') < ?)""",
+            (cutoff_iso, cutoff_iso),
+        ).rowcount
+        prints_deleted = conn.execute(
+            """DELETE FROM prints
+               WHERE date(created_at, '+9 hours') < ?
+                 AND NOT EXISTS (SELECT 1 FROM tasks WHERE tasks.print_id = prints.id)""",
+            (cutoff_iso,),
+        ).rowcount
+    return tasks_deleted, prints_deleted
+
 
 def _extract_grade_number(grade: str) -> int | None:
     match = re.search(r"(\d+)", grade)

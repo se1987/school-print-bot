@@ -67,10 +67,10 @@ scheduler.py — APScheduler jobs (daily reminders, April grade advance)
 - `line_client.py` — reply / push / Quick Reply / content download wrappers around LINE Messaging API (lazy-initialized async client)
 - `gemini_client.py` — Gemini 2.5 Flash calls; extracts grade, tasks, events, notes as structured JSON. Each task also carries `source_text` (short quote of the print text the date was read from) and `weekday_on_print` (the weekday printed next to it, normalized to one of 月〜日 or `None`); `_normalize_task` makes these fields safe to display. "Today" in the prompt is computed in JST.
 - `verification.py` — `check_tasks(tasks)` returns per-task ⚠️ warnings, no I/O: printed weekday vs. `due_date` weekday (suggests the matching date within ±3 days), the same print row read onto two consecutive days (identical `source_text`; without it, identical title + description + dismissal times), and a `due_date` more than 60 days past / 400 days ahead (year misread). Runs on the whole Gemini result in `_save_and_reply`, before duplicate filtering.
-- `dates.py` — `JST`, `today_jst()`, `weekday_ja()`, `format_date_ja()` (`"11/5(木)"`, year shown only when it differs from the current year)
+- `dates.py` — `JST`, `today_jst()`, `fiscal_year_start()` (April-based school year), `weekday_ja()`, `format_date_ja()` (`"11/5(木)"`, year shown only when it differs from the current year)
 - `google_calendar.py` — Registers tasks via Google Calendar API v3 (`googleapiclient`), with duplicate-event check. `RefreshError` (e.g. `invalid_grant`) is caught both in `_get_credentials` and around the API calls in `register_task_to_calendar` — the stored credentials JSON has no `expiry`, so in practice the refresh happens on a 401 inside `.execute()` — so calendar failures don't abort PDF analysis. All-day events use an exclusive `end.date` (due_date + 1 day).
 - `database.py` — SQLite CRUD; grade-matching logic for filtering tasks by child's grade; per-user calendar mode
-- `scheduler.py` — APScheduler cron jobs pinned to JST (independent of host time zone): 7:00 AM JST daily reminders per child; April 1 9:00 AM JST automatic grade advance
+- `scheduler.py` — APScheduler cron jobs pinned to JST (independent of host time zone): 7:00 AM JST daily reminders per child; April 1 9:00 AM JST automatic grade advance; 3:00 AM JST daily purge of data older than the previous school year (see Data retention)
 
 ## Database Schema
 
@@ -81,6 +81,8 @@ Four SQLite tables (created in `database.py:init_db`; new columns are added via 
 - **user_settings** — Per-user settings (user_id, calendar_mode: `auto` / `off` / `ask`, default `auto`)
 
 `target_grades` and `dismissal_times` are stored as JSON strings to support multi-grade documents.
+
+**Data retention.** `database.purge_old_records(cutoff)` physically deletes tasks with `due_date` before the start of the previous school year (undated tasks: by `created_at` in JST) and prints created before it that no longer have any tasks. The current and previous school years are kept so `find_duplicate_task` still catches a re-sent print from last year (otherwise it would be re-registered to the calendar) and `全タスク` can look back. Google Calendar events are never touched. The job runs daily so a missed April 1 run catches up; with a fixed cutoff it is idempotent.
 
 ## Key Domain Logic
 

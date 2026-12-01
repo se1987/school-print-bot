@@ -18,6 +18,12 @@ def today_jst() -> date:
     return datetime.now(JST).date()
 
 
+def fiscal_year_start(d: date) -> date:
+    """d を含む年度（4月始まり）の初日を返す。2027-03-31 → 2026-04-01、2027-04-01 → 2027-04-01"""
+    year = d.year if d.month >= 4 else d.year - 1
+    return date(year, 4, 1)
+
+
 def parse_iso_date(iso: str | None) -> date | None:
     """YYYY-MM-DD 形式の文字列を date にする。不正なら None"""
     if not isinstance(iso, str):
