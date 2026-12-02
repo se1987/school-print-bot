@@ -350,22 +350,26 @@ class TestPurgeOldRecords:
         assert self._task_ids() == {kept}
         assert old not in self._task_ids()
 
-    def test_malformed_due_date_is_not_compared_as_string(self, setup_db):
-        """先頭に空白があるなど正規形でない due_date は文字列比較せず、作成日で判定する"""
+    def test_lenient_due_date_is_judged_by_its_date(self, setup_db):
+        """表記ゆれのある due_date も年月日として読み、作成日が古くても未来の予定は残す"""
         pid = self._print("2027-01-01 00:00:00")
-        spaced = self._task(pid, " 2027-05-01")
-        unpadded = self._task(pid, "2025-5-1")
+        old_created = "2025-04-01 00:00:00"
+        spaced = self._task(pid, " 2027-05-01", created_at=old_created)
+        unpadded = self._task(pid, "2027-5-1", created_at=old_created)
+        slashed_old = self._task(pid, "2025/5/1")
         before = self._task(pid, "2026-03-31")
-        boundary = self._task(pid, "2026-04-01")
-        assert database.purge_old_records(self.CUTOFF) == (1, 0)
+        boundary = self._task(pid, "2026-04-01", created_at=old_created)
+        assert database.purge_old_records(self.CUTOFF) == (2, 0)
         assert self._task_ids() == {spaced, unpadded, boundary}
-        assert before not in self._task_ids()
+        assert {slashed_old, before}.isdisjoint(self._task_ids())
 
-    def test_malformed_due_date_on_old_task_is_deleted_by_created_at(self, setup_db):
+    def test_unreadable_due_date_is_judged_by_created_at(self, setup_db):
+        """年月日として読めない due_date は予定日がわからないため、作成日で判定する"""
         pid = self._print("2027-01-01 00:00:00")
         self._task(pid, "不明", created_at="2025-06-01 00:00:00")
+        recent = self._task(pid, "来年の5月", created_at="2026-06-01 00:00:00")
         assert database.purge_old_records(self.CUTOFF) == (1, 0)
-        assert self._task_ids() == set()
+        assert self._task_ids() == {recent}
 
     def test_deletes_old_print_only_when_no_tasks_remain(self, setup_db):
         emptied = self._print("2025-06-01 00:00:00")

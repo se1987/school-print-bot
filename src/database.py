@@ -11,6 +11,8 @@ from pathlib import Path
 from contextlib import contextmanager
 from datetime import date
 
+from dates import normalize_iso_date
+
 DB_PATH = Path(os.getenv("DB_PATH", "school_prints.db"))
 
 
@@ -341,30 +343,38 @@ def mark_task_reminded(task_id: int):
 def purge_old_records(cutoff: date) -> tuple[int, int]:
     """cutoff より前の古いタスクとプリントを物理削除する。Returns: (削除タスク数, 削除プリント数)
 
-    - tasks: due_date が cutoff より前のもの。日付のないタスクと、due_date が正しい
-      YYYY-MM-DD でないタスク（Gemini の出力は文字列型しか検査していない）は作成日（JST）で判定する。
-      " 2027-05-01" のような値を文字列のまま比べると、未来の予定なのに古いと判定されてしまうため
+    - tasks: due_date が cutoff より前のもの。due_date は " 2027-05-01" や "2027-5-1" のような
+      表記ゆれも年月日として読んで判定する（文字列のまま比べると、未来の予定が古いと判定されるため）。
+      日付がないタスクと、年月日として読めない due_date のタスクは作成日（JST）で判定する。
+      読めない値は予定日がわからないので、保存期間を過ぎたら消す（データを持ち続けないことを優先）
     - prints: 作成日（JST）が cutoff より前で、紐づくタスクが1件も残っていないもの
       （未来の予定を含むプリントは、その予定が消えるまで検索できるよう残す）
     Google カレンダーの予定は保護者の記録として残すため、ここでは触らない。
     """
     cutoff_iso = cutoff.isoformat()
     with get_connection() as conn:
-        tasks_deleted = conn.execute(
-            """DELETE FROM tasks
-               WHERE CASE
-                   WHEN date(due_date) = due_date THEN due_date < ?
-                   ELSE date(created_at, '+9 hours') < ?
-               END""",
-            (cutoff_iso, cutoff_iso),
-        ).rowcount
+        rows = conn.execute(
+            "SELECT id, due_date, date(created_at, '+9 hours') AS created_jst FROM tasks"
+        ).fetchall()
+        stale_ids = []
+        for row in rows:
+            due = normalize_iso_date(row["due_date"])
+            basis = due or row["created_jst"]
+            if basis is not None and basis < cutoff_iso:
+                stale_ids.append(row["id"])
+        # SQLite のバインド変数上限を避けるため分割して削除する
+        for i in range(0, len(stale_ids), 500):
+            chunk = stale_ids[i:i + 500]
+            conn.execute(
+                f"DELETE FROM tasks WHERE id IN ({','.join('?' * len(chunk))})", chunk
+            )
         prints_deleted = conn.execute(
             """DELETE FROM prints
                WHERE date(created_at, '+9 hours') < ?
                  AND NOT EXISTS (SELECT 1 FROM tasks WHERE tasks.print_id = prints.id)""",
             (cutoff_iso,),
         ).rowcount
-    return tasks_deleted, prints_deleted
+    return len(stale_ids), prints_deleted
 
 
 def _extract_grade_number(grade: str) -> int | None:

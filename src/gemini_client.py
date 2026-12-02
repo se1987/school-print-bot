@@ -13,7 +13,7 @@ from datetime import datetime
 from google import genai
 from google.genai import errors, types
 
-from dates import JST, WEEKDAYS_JA
+from dates import JST, WEEKDAYS_JA, normalize_iso_date
 
 logger = logging.getLogger(__name__)
 
@@ -260,7 +260,7 @@ SOURCE_TEXT_MAX_LENGTH = 60
 
 
 def _normalize_task(task: dict) -> dict:
-    """Gemini が返したタスクの補助フィールド（原文・曜日）を表示しやすい形に揃える"""
+    """Gemini が返したタスクの日付と補助フィールド（原文・曜日）を扱いやすい形に揃える"""
     source = task.get("source_text")
     if isinstance(source, str):
         source = " ".join(source.split())
@@ -269,6 +269,12 @@ def _normalize_task(task: dict) -> dict:
         task["source_text"] = None
 
     task["weekday_on_print"] = _normalize_weekday(task.get("weekday_on_print"))
+
+    # " 2027-05-01" や "2027-5-1" を正規形に揃える。読めない値は情報を失わないようそのまま残し、
+    # 空文字は日付なしとして扱う
+    due = task.get("due_date")
+    if isinstance(due, str):
+        task["due_date"] = normalize_iso_date(due) or (due if due.strip() else None)
     return task
 
 

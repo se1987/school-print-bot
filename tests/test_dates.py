@@ -8,7 +8,7 @@ from datetime import date
 
 import pytest
 
-from dates import fiscal_year_start, format_date_ja, parse_iso_date, weekday_ja
+from dates import fiscal_year_start, format_date_ja, normalize_iso_date, parse_iso_date, weekday_ja
 
 TODAY = date(2026, 10, 31)
 
@@ -57,3 +57,21 @@ class TestFiscalYearStart:
     ])
     def test_april_start(self, d, expected):
         assert fiscal_year_start(d) == expected
+
+
+class TestNormalizeIsoDate:
+    @pytest.mark.parametrize("value, expected", [
+        ("2027-05-01", "2027-05-01"),
+        (" 2027-05-01 ", "2027-05-01"),
+        ("2027-5-1", "2027-05-01"),
+        ("2027/05/01", "2027-05-01"),
+        ("2027.5.1", "2027-05-01"),
+        ("2027-05-01T10:00", "2027-05-01"),
+        ("2027-05-01 10:00", "2027-05-01"),
+    ])
+    def test_readable(self, value, expected):
+        assert normalize_iso_date(value) == expected
+
+    @pytest.mark.parametrize("value", [None, "", "不明", "5/1", "2027-02-30", "2027-13-01", 20270501])
+    def test_unreadable(self, value):
+        assert normalize_iso_date(value) is None
