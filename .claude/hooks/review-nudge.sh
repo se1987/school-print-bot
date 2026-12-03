@@ -66,13 +66,19 @@ MIN_INTERVAL_SECONDS=3300
 MAX_REQUESTS_PER_COMMIT=3
 
 # 一覧 API を全ページ取得して1つの JSON 配列にする（per_page=100 だけでは101件目以降を取りこぼす）
+# $(...) の中では set -e が効かないため、失敗は明示的に return して呼び出し側（pipefail）で止める
+MAX_PAGES=50
 fetch_all() {
   local path="$1" page=1 all="" chunk count
   while :; do
-    chunk="$(gh api "${path}?per_page=100&page=${page}")"
+    chunk="$(gh api "${path}?per_page=100&page=${page}")" || { echo "gh api failed: ${path} page ${page}" >&2; return 1; }
+    count="$(jq 'if type == "array" then length else error("not an array") end' <<<"$chunk")" || { echo "unexpected response: ${path} page ${page}" >&2; return 1; }
     all+="${chunk}"$'\n'
-    count="$(jq 'length' <<<"$chunk")"
     [ "$count" -lt 100 ] && break
+    if [ "$page" -ge "$MAX_PAGES" ]; then
+      echo "too many pages: ${path}" >&2
+      return 1
+    fi
     page=$((page + 1))
   done
   jq -s 'add // []' <<<"$all"
