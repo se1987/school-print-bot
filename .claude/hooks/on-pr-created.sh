@@ -13,12 +13,16 @@ output="$(jq -r '.tool_response | if type == "object" then (.stdout // "") else 
 # PR 作成コマンドか判定する
 #   - gh pr create
 #   - gh api ... repos/OWNER/REPO/pulls への POST（-f/-F/--field/--input があると gh api は POST になる）
+# -X / --method で明示されたメソッド（最後の指定が有効）。GET などが明示されていれば、-f があっても作成ではない
+method="$(grep -Eo -e '(^|[[:space:]])(-X[[:space:]]*|--method[[:space:]=]+)[A-Za-z]+' <<<"$command" | tail -n1 | sed -E 's/.*(-X|--method)[[:space:]=]*//' | tr '[:lower:]' '[:upper:]' || true)"
+
 is_pr_create=false
 if grep -Eq '(^|[;&|[:space:]])gh[[:space:]]+pr[[:space:]]+create' <<<"$command"; then
   is_pr_create=true
 elif grep -Eq '(^|[;&|[:space:]])gh[[:space:]]+api' <<<"$command" \
   && grep -Eq 'repos/[^/[:space:]"'"'"']+/[^/[:space:]"'"'"']+/pulls([[:space:]"'"'"'?]|$)' <<<"$command" \
-  && grep -Eq '(-X[[:space:]]*POST|--method[[:space:]]+POST|[[:space:]](-f|-F|--field|--raw-field|--input)[[:space:]=])' <<<"$command"; then
+  && { [ "$method" = POST ] \
+    || { [ -z "$method" ] && grep -Eq '[[:space:]](-f|-F|--field|--raw-field|--input)[[:space:]=]' <<<"$command"; }; }; then
   is_pr_create=true
 fi
 [ "$is_pr_create" = true ] || exit 0
@@ -50,8 +54,8 @@ context="$(cat <<EOF
    - name: "Review nudge ${owner}/${repo}#${number}"
    - cron_expression: "0 * * * *"
    - initiation: "human_schedule"
-   - prompt: 「リポジトリのルートで bash .claude/hooks/review-nudge.sh ${owner} ${repo} ${number} を実行する。最後の行が CLOSED なら、list_triggers で name が "Review nudge ${owner}/${repo}#${number}" の定期タスクを探して delete_trigger で削除する。REQUESTED・ALREADY_REVIEWED・RECENTLY_REQUESTED なら他には何もしない。スクリプトがエラーになったら、その内容をユーザーに伝える。」
-   同じ name の定期タスクがすでにあれば作らない。スクリプトは最新コミットが ${bot_name} に未レビューで、前回の依頼から1時間たっているときだけコメントを投稿する。
+   - prompt: 「リポジトリのルートで bash .claude/hooks/review-nudge.sh ${owner} ${repo} ${number} を実行する。最後の行が CLOSED なら、list_triggers で name が "Review nudge ${owner}/${repo}#${number}" の定期タスクを探して delete_trigger で削除する。GAVE_UP なら、ボットが同じコミットへの依頼に応答していないことをユーザーに一度だけ伝える（同じコミットについて伝え済みなら何もしない）。REQUESTED・ALREADY_REVIEWED・RECENTLY_REQUESTED なら他には何もしない。スクリプトがエラーになったら、その内容をユーザーに伝える。」
+   同じ name の定期タスクがすでにあれば作らない。スクリプトは最新コミットが ${bot_name} に未レビューで、前回の依頼から1時間たっているときだけ、1コミットにつき最大3回までコメントを投稿する。
 
 作成したことをユーザーに一言伝えること。
 EOF
