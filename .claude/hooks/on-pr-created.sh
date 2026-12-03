@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # PostToolUse(Bash) フック: Claude が PR を作成したことを検知し、
-# CI 監視と CodeRabbit への定期レビュー依頼を始めるよう Claude に指示する。
+# CI 監視と AI レビューボット（review-bot.conf の REVIEWER）への定期レビュー依頼を始めるよう Claude に指示する。
 #
 # フックからは MCP ツール（PR の購読や定期タスクの作成）を直接呼べないため、
 # additionalContext で Claude に手順を渡す。PR 作成以外のコマンドでは何も出力しない。
@@ -33,16 +33,25 @@ repo="$(cut -d/ -f5 <<<"$pr_url")"
 number="$(cut -d/ -f7 <<<"$pr_url")"
 target="${owner}/${repo}#${number}"
 
+REVIEWER=coderabbit
+conf="$(dirname "$0")/review-bot.conf"
+# shellcheck source=/dev/null
+[ -f "$conf" ] && . "$conf"
+case "$REVIEWER" in
+  codex) bot_name="Codex" ;;
+  *) bot_name="CodeRabbit" ;;
+esac
+
 context="$(cat <<EOF
 [PR 作成フック] PR ${target} が作成されました。リポジトリの .claude/settings.json の設定により、次の2つを行ってください。
 
 1. CI の監視: subscribe_pr_activity で owner=${owner}, repo=${repo}, pullNumber=${number} を購読し、CI の結果やレビューに対応する。
-2. CodeRabbit への定期レビュー依頼: create_trigger で、このセッションに戻ってくる1時間ごとの定期タスクを作る。
-   - name: "CodeRabbit nudge ${owner}/${repo}#${number}"
+2. ${bot_name} への定期レビュー依頼: create_trigger で、このセッションに戻ってくる1時間ごとの定期タスクを作る。
+   - name: "Review nudge ${owner}/${repo}#${number}"
    - cron_expression: "0 * * * *"
    - initiation: "human_schedule"
-   - prompt: 「リポジトリのルートで bash .claude/hooks/coderabbit-nudge.sh ${owner} ${repo} ${number} を実行する。最後の行が CLOSED なら、list_triggers で name が "CodeRabbit nudge ${owner}/${repo}#${number}" の定期タスクを探して delete_trigger で削除する。REQUESTED・ALREADY_REVIEWED・RECENTLY_REQUESTED なら他には何もしない。スクリプトがエラーになったら、その内容をユーザーに伝える。」
-   同じ name の定期タスクがすでにあれば作らない。スクリプトは最新コミットが CodeRabbit に未レビューで、前回の依頼から1時間たっているときだけコメントを投稿する。
+   - prompt: 「リポジトリのルートで bash .claude/hooks/review-nudge.sh ${owner} ${repo} ${number} を実行する。最後の行が CLOSED なら、list_triggers で name が "Review nudge ${owner}/${repo}#${number}" の定期タスクを探して delete_trigger で削除する。REQUESTED・ALREADY_REVIEWED・RECENTLY_REQUESTED なら他には何もしない。スクリプトがエラーになったら、その内容をユーザーに伝える。」
+   同じ name の定期タスクがすでにあれば作らない。スクリプトは最新コミットが ${bot_name} に未レビューで、前回の依頼から1時間たっているときだけコメントを投稿する。
 
 作成したことをユーザーに一言伝えること。
 EOF
