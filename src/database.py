@@ -9,9 +9,9 @@ import json
 import re
 from pathlib import Path
 from contextlib import contextmanager
-from datetime import date
+from datetime import date, timedelta
 
-from dates import normalize_iso_date
+from dates import normalize_iso_date, today_jst
 
 DB_PATH = Path(os.getenv("DB_PATH", "school_prints.db"))
 
@@ -347,15 +347,21 @@ def set_calendar_mode(user_id: str, mode: str) -> None:
         )
 
 
-def get_tasks_for_reminder(days_before: int = 1) -> list[dict]:
+def get_tasks_for_reminder(days_before: int = 1, today: date | None = None) -> list[dict]:
+    """today（省略時は JST の今日）から days_before 日後が期限の、未リマインドのタスクを返す
+
+    基準日は Python 側で決めて渡す。テストで基準日を固定でき、SQLite の date('now') と
+    Python の時刻が日付の変わり目でずれることもない。
+    """
+    target = ((today or today_jst()) + timedelta(days=days_before)).isoformat()
     with get_connection() as conn:
         rows = conn.execute(
             """SELECT t.id, t.user_id, t.title, t.description, t.due_date,
                       t.task_type, t.target_grades, t.dismissal_times
                FROM tasks t
-               WHERE t.due_date = date('now', '+9 hours', '+' || ? || ' days') AND t.is_reminded = 0
+               WHERE t.due_date = ? AND t.is_reminded = 0
                ORDER BY t.due_date ASC""",
-            (days_before,),
+            (target,),
         ).fetchall()
         return [_deserialize_task(row) for row in rows]
 

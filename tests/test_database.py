@@ -433,9 +433,9 @@ class TestNormalizeStoredDueDates:
 
     def test_resent_old_task_is_reminded(self, setup_db):
         """旧形式で保存されていたタスクも、起動後は当日リマインドの対象になり、再送で重複しない"""
-        from datetime import timedelta
-        from dates import today_jst
-        d = today_jst() + timedelta(days=1)
+        # 基準日を固定する（翌日 2026-05-09 は月日が1桁なので旧形式との違いも分かりやすい）
+        today = date(2026, 5, 8)
+        d = date(2026, 5, 9)
         # 区切りを "/" にして、月日が2桁の日でも必ず正規形と違う文字列にする
         old_format = f"{d.year}/{d.month}/{d.day}"
         assert old_format != d.isoformat()
@@ -443,5 +443,5 @@ class TestNormalizeStoredDueDates:
         save_tasks(print_id, "user1", [{"title": "運動会", "due_date": old_format, "task_type": "event"}])
         database.init_db()
         assert find_duplicate_task("user1", "運動会", d.isoformat()) is not None
-        titles = [t["title"] for t in database.get_tasks_for_reminder(days_before=1)]
+        titles = [t["title"] for t in database.get_tasks_for_reminder(days_before=1, today=today)]
         assert titles == ["運動会"]
