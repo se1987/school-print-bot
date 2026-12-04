@@ -66,7 +66,26 @@ def init_db():
             conn.execute("ALTER TABLE tasks ADD COLUMN calendar_event_id TEXT")
         except sqlite3.OperationalError:
             pass  # カラム既存ならスキップ
+        _normalize_stored_due_dates(conn)
     print("✅ データベース初期化完了")
+
+
+def _normalize_stored_due_dates(conn) -> int:
+    """保存済みの due_date を "YYYY-MM-DD" に揃える（マイグレーション）。更新した件数を返す
+
+    抽出時に正規化する前は "2027-5-1" や " 2027-05-01" のまま保存されていた。リマインドや
+    タスク一覧は due_date を文字列のまま SQL で比べるため、この形のままだと当日リマインドから
+    漏れる。年月日として読めない値は情報を失わないよう触らない。正規形の行は変わらないので、
+    起動のたびに実行しても結果は同じ。
+    """
+    rows = conn.execute("SELECT id, due_date FROM tasks WHERE due_date IS NOT NULL").fetchall()
+    updates = []
+    for row in rows:
+        normalized = normalize_iso_date(row["due_date"])
+        if normalized and normalized != row["due_date"]:
+            updates.append((normalized, row["id"]))
+    conn.executemany("UPDATE tasks SET due_date = ? WHERE id = ?", updates)
+    return len(updates)
 
 
 @contextmanager

@@ -74,7 +74,7 @@ scheduler.py — APScheduler jobs (daily reminders, April grade advance)
 
 ## Database Schema
 
-Four SQLite tables (created in `database.py:init_db`; new columns are added via `ALTER TABLE` migrations there):
+Four SQLite tables (created in `database.py:init_db`; new columns are added via `ALTER TABLE` migrations there, and `_normalize_stored_due_dates` rewrites readable `due_date` values saved before canonicalization to `YYYY-MM-DD` — reminders and task lists compare `due_date` as strings in SQL):
 - **prints** — Raw document records (user_id, grade, original_text, summary)
 - **tasks** — Extracted items (print_id, title, description, due_date, task_type, target_grades JSON, dismissal_times JSON, is_registered_to_calendar, calendar_event_id, is_reminded)
 - **children** — Registered child profiles (user_id, name, grade)

@@ -406,3 +406,40 @@ class TestPurgeOldRecords:
         self._task(pid, "2025-07-01")
         assert database.purge_old_records(self.CUTOFF) == (1, 1)
         assert database.purge_old_records(self.CUTOFF) == (0, 0)
+
+
+class TestNormalizeStoredDueDates:
+    """init_db で、正規化前に保存された due_date を正規形に揃える"""
+
+    def _insert(self, due_date):
+        with database.get_connection() as conn:
+            conn.execute(
+                "INSERT INTO tasks (print_id, user_id, title, due_date, task_type) VALUES (1, 'user1', ?, ?, 'event')",
+                (f"予定{due_date!r}", due_date),
+            )
+
+    def _due_dates(self):
+        with database.get_connection() as conn:
+            return [r["due_date"] for r in conn.execute("SELECT due_date FROM tasks ORDER BY id")]
+
+    def test_migrates_noncanonical_and_keeps_others(self, setup_db):
+        for due in ["2026-5-10", "2026/05/10", " 2026-05-10", "2026-05-10", "5月上旬", None]:
+            self._insert(due)
+        database.init_db()
+        assert self._due_dates() == ["2026-05-10", "2026-05-10", "2026-05-10", "2026-05-10", "5月上旬", None]
+        # 2回目は何も変わらない
+        with database.get_connection() as conn:
+            assert database._normalize_stored_due_dates(conn) == 0
+
+    def test_resent_old_task_is_reminded(self, setup_db):
+        """旧形式で保存されていたタスクも、起動後は当日リマインドの対象になり、再送で重複しない"""
+        from datetime import timedelta
+        from dates import today_jst
+        d = today_jst() + timedelta(days=1)
+        old_format = f"{d.year}-{d.month}-{d.day}"
+        print_id = save_print("user1", "テスト", "テスト要約")
+        save_tasks(print_id, "user1", [{"title": "運動会", "due_date": old_format, "task_type": "event"}])
+        database.init_db()
+        assert find_duplicate_task("user1", "運動会", d.isoformat()) is not None
+        titles = [t["title"] for t in database.get_tasks_for_reminder(days_before=1)]
+        assert titles == ["運動会"]
