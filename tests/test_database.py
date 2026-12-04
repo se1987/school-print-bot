@@ -436,7 +436,9 @@ class TestNormalizeStoredDueDates:
         from datetime import timedelta
         from dates import today_jst
         d = today_jst() + timedelta(days=1)
-        old_format = f"{d.year}-{d.month}-{d.day}"
+        # 区切りを "/" にして、月日が2桁の日でも必ず正規形と違う文字列にする
+        old_format = f"{d.year}/{d.month}/{d.day}"
+        assert old_format != d.isoformat()
         print_id = save_print("user1", "テスト", "テスト要約")
         save_tasks(print_id, "user1", [{"title": "運動会", "due_date": old_format, "task_type": "event"}])
         database.init_db()
