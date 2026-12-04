@@ -127,7 +127,9 @@ last_request="$(
     <<<"$comments_json"
 )"
 if [ -n "$last_request" ]; then
-  elapsed=$(( $(date -u +%s) - $(date -u -d "$last_request" +%s) ))
+  # date -d は GNU 専用（macOS にない）ため、ISO 8601 の変換は jq で行う
+  last_epoch="$(jq -rn --arg t "$last_request" '$t | fromdateiso8601')"
+  elapsed=$(( $(date -u +%s) - last_epoch ))
   if [ "$elapsed" -lt "$MIN_INTERVAL_SECONDS" ]; then
     echo "RECENTLY_REQUESTED"
     exit 0
