@@ -139,6 +139,17 @@ class TestNormalizeTask:
         assert tasks[0]["source_text"] == "5日(水) 秋の読書会"
         assert len(tasks[1]["source_text"]) == 60
 
+    def test_due_date_variants_are_normalized(self):
+        # 表記ゆれは YYYY-MM-DD に揃え、読めない値は情報を残すためそのまま、空文字は日付なしにする
+        tasks = self._parse_tasks(
+            '[{"title": "a", "due_date": " 2027-05-01"},'
+            ' {"title": "b", "due_date": "2027/5/1"},'
+            ' {"title": "c", "due_date": "来週"},'
+            ' {"title": "d", "due_date": " "},'
+            ' {"title": "e", "due_date": null}]'
+        )
+        assert [t["due_date"] for t in tasks] == ["2027-05-01", "2027-05-01", "来週", None, None]
+
     def test_non_string_source_text_becomes_none(self):
         [task] = self._parse_tasks('[{"title": "a", "source_text": 123}]')
         assert task["source_text"] is None

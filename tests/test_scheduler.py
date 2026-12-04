@@ -196,3 +196,37 @@ class TestSchedulerTimezone:
 
         april = triggers["advance_grades"].get_next_fire_time(None, base)
         assert april.astimezone(sched_mod.JST).strftime("%m-%d %H:%M") == "04-01 09:00"
+
+        purge = triggers["purge_old_records"].get_next_fire_time(None, base)
+        assert purge.astimezone(sched_mod.JST).strftime("%H:%M") == "03:00"
+
+
+class TestPurgeOldRecordsJob:
+    def test_cutoff_is_start_of_previous_fiscal_year(self):
+        from datetime import date
+
+        from scheduler import _purge_cutoff
+
+        assert _purge_cutoff(date(2027, 3, 31)) == date(2025, 4, 1)
+        assert _purge_cutoff(date(2027, 4, 1)) == date(2026, 4, 1)
+        assert _purge_cutoff(date(2028, 3, 31)) == date(2026, 4, 1)
+
+    def test_job_passes_cutoff_to_db(self, monkeypatch):
+        from datetime import date
+
+        import scheduler as sched_mod
+
+        calls = []
+        monkeypatch.setattr(sched_mod, "_jst_today", lambda: date(2027, 4, 2))
+        monkeypatch.setattr(sched_mod.db, "purge_old_records", lambda c: calls.append(c) or (0, 0))
+        sched_mod.purge_old_records_job()
+        assert calls == [date(2026, 4, 1)]
+
+    def test_job_swallows_db_errors(self, monkeypatch):
+        import scheduler as sched_mod
+
+        def boom(_):
+            raise RuntimeError("db locked")
+
+        monkeypatch.setattr(sched_mod.db, "purge_old_records", boom)
+        sched_mod.purge_old_records_job()  # 例外がスケジューラーへ漏れない

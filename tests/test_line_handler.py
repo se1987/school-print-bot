@@ -396,3 +396,34 @@ class TestTaskDelete:
         # 削除済みの #1 は登録しない
         assert registered == [2]
         assert sent[-1] == ("push", "✅ 1件をGoogleカレンダーに登録しました", None)
+
+
+class TestSaveAndReplyDuplicate:
+    """正規化前の表記で保存済みのタスクを再送しても二重保存しない（回帰）"""
+
+    @pytest.mark.parametrize("stored", ["2026-5-10", "2026-05-10"])
+    def test_resend_does_not_duplicate(self, setup_db, monkeypatch, stored):
+        import asyncio
+        import database
+        import line_handler
+        from gemini_client import _normalize_task
+
+        pushed = []
+
+        async def fake_push(user_id, text):
+            pushed.append(text)
+
+        monkeypatch.setattr(line_handler, "push_text", fake_push)
+        monkeypatch.setattr(line_handler.google_calendar, "is_calendar_enabled", lambda: False)
+
+        print_id = database.save_print("U1", "旧プリント", "旧プリント")
+        database.save_tasks(print_id, "U1", [
+            {"title": "運動会", "due_date": stored, "task_type": "event"},
+        ])
+
+        # Gemini の結果は _normalize_task で "2026-05-10" に揃えられてから保存処理に渡る
+        task = _normalize_task({"title": "運動会", "due_date": "2026-5-10", "task_type": "event"})
+        asyncio.run(line_handler._save_and_reply("U1", {"summary": "再送", "tasks": [task]}))
+
+        assert [t["due_date"] for t in database.get_all_tasks("U1")] == [stored]
+        assert pushed

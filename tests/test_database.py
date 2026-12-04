@@ -4,6 +4,10 @@ database.py のテスト
 - 子ども CRUD
 """
 
+from datetime import date
+
+import pytest
+
 import database
 from database import (
     _extract_grade_number,
@@ -187,6 +191,25 @@ class TestFindDuplicateTask:
     def test_none_due_date_returns_none(self, setup_db):
         assert find_duplicate_task("user1", "運動会", None) is None
 
+    @pytest.mark.parametrize("stored", ["2026-5-10", "2026/05/10", " 2026-05-10", "2026-05-10"])
+    def test_matches_stored_noncanonical_date(self, setup_db, stored):
+        """正規化前に保存された表記ゆれの行も、正規形の日付で重複として見つける"""
+        print_id = save_print("user1", "テスト", "テスト要約")
+        save_tasks(print_id, "user1", [
+            {"title": "運動会", "due_date": stored, "task_type": "event"},
+        ])
+        result = find_duplicate_task("user1", "運動会", "2026-05-10")
+        assert result is not None
+        assert result["due_date"] == stored
+
+    def test_unreadable_dates_compared_as_is(self, setup_db):
+        print_id = save_print("user1", "テスト", "テスト要約")
+        save_tasks(print_id, "user1", [
+            {"title": "運動会", "due_date": "5月上旬", "task_type": "event"},
+        ])
+        assert find_duplicate_task("user1", "運動会", "5月上旬") is not None
+        assert find_duplicate_task("user1", "運動会", "5月下旬") is None
+
 
 class TestMarkTaskRegistered:
     def test_stores_calendar_event_id(self, setup_db):
@@ -303,3 +326,122 @@ class TestIsCalendarEventShared:
         mark_task_registered(a, "evt")
         assert database.is_calendar_event_shared("evt", []) is True
         assert database.is_calendar_event_shared("evt_none", []) is False
+
+
+class TestPurgeOldRecords:
+    """前年度より前のタスク・プリントの削除"""
+
+    CUTOFF = date(2026, 4, 1)
+
+    def _print(self, created_at: str) -> int:
+        pid = save_print("U1", "本文", "要約")
+        with database.get_connection() as conn:
+            conn.execute("UPDATE prints SET created_at = ? WHERE id = ?", (created_at, pid))
+        return pid
+
+    def _task(self, print_id: int, due_date, created_at: str = "2027-01-01 00:00:00") -> int:
+        [tid] = save_tasks(print_id, "U1", [{"title": "t", "due_date": due_date}])
+        with database.get_connection() as conn:
+            conn.execute("UPDATE tasks SET created_at = ? WHERE id = ?", (created_at, tid))
+        return tid
+
+    def _task_ids(self) -> set[int]:
+        with database.get_connection() as conn:
+            return {r["id"] for r in conn.execute("SELECT id FROM tasks")}
+
+    def _print_ids(self) -> set[int]:
+        with database.get_connection() as conn:
+            return {r["id"] for r in conn.execute("SELECT id FROM prints")}
+
+    def test_deletes_tasks_due_before_cutoff(self, setup_db):
+        pid = self._print("2027-01-01 00:00:00")
+        old = self._task(pid, "2026-03-31")
+        boundary = self._task(pid, "2026-04-01")
+        assert database.purge_old_records(self.CUTOFF) == (1, 0)
+        assert self._task_ids() == {boundary}
+        assert old not in self._task_ids()
+
+    def test_undated_task_judged_by_created_at_in_jst(self, setup_db):
+        pid = self._print("2027-01-01 00:00:00")
+        # UTC 2026-03-31 14:59 = JST 3/31 23:59 → 削除
+        old = self._task(pid, None, created_at="2026-03-31 14:59:00")
+        # UTC 2026-03-31 15:00 = JST 4/1 0:00 → 残す
+        kept = self._task(pid, None, created_at="2026-03-31 15:00:00")
+        database.purge_old_records(self.CUTOFF)
+        assert self._task_ids() == {kept}
+        assert old not in self._task_ids()
+
+    def test_lenient_due_date_is_judged_by_its_date(self, setup_db):
+        """表記ゆれのある due_date も年月日として読み、作成日が古くても未来の予定は残す"""
+        pid = self._print("2027-01-01 00:00:00")
+        old_created = "2025-04-01 00:00:00"
+        spaced = self._task(pid, " 2027-05-01", created_at=old_created)
+        unpadded = self._task(pid, "2027-5-1", created_at=old_created)
+        slashed_old = self._task(pid, "2025/5/1")
+        before = self._task(pid, "2026-03-31")
+        boundary = self._task(pid, "2026-04-01", created_at=old_created)
+        assert database.purge_old_records(self.CUTOFF) == (2, 0)
+        assert self._task_ids() == {spaced, unpadded, boundary}
+        assert {slashed_old, before}.isdisjoint(self._task_ids())
+
+    def test_unreadable_due_date_is_judged_by_created_at(self, setup_db):
+        """年月日として読めない due_date は予定日がわからないため、作成日で判定する"""
+        pid = self._print("2027-01-01 00:00:00")
+        self._task(pid, "不明", created_at="2025-06-01 00:00:00")
+        recent = self._task(pid, "来年の5月", created_at="2026-06-01 00:00:00")
+        assert database.purge_old_records(self.CUTOFF) == (1, 0)
+        assert self._task_ids() == {recent}
+
+    def test_deletes_old_print_only_when_no_tasks_remain(self, setup_db):
+        emptied = self._print("2025-06-01 00:00:00")
+        self._task(emptied, "2025-07-01")
+        still_used = self._print("2025-06-01 00:00:00")
+        self._task(still_used, "2026-05-01")
+        recent = self._print("2026-04-01 00:00:00")
+        assert database.purge_old_records(self.CUTOFF) == (1, 1)
+        assert self._print_ids() == {still_used, recent}
+
+    def test_idempotent(self, setup_db):
+        pid = self._print("2025-06-01 00:00:00")
+        self._task(pid, "2025-07-01")
+        assert database.purge_old_records(self.CUTOFF) == (1, 1)
+        assert database.purge_old_records(self.CUTOFF) == (0, 0)
+
+
+class TestNormalizeStoredDueDates:
+    """init_db で、正規化前に保存された due_date を正規形に揃える"""
+
+    def _insert(self, due_date):
+        with database.get_connection() as conn:
+            conn.execute(
+                "INSERT INTO tasks (print_id, user_id, title, due_date, task_type) VALUES (1, 'user1', ?, ?, 'event')",
+                (f"予定{due_date!r}", due_date),
+            )
+
+    def _due_dates(self):
+        with database.get_connection() as conn:
+            return [r["due_date"] for r in conn.execute("SELECT due_date FROM tasks ORDER BY id")]
+
+    def test_migrates_noncanonical_and_keeps_others(self, setup_db):
+        for due in ["2026-5-10", "2026/05/10", " 2026-05-10", "2026-05-10", "5月上旬", None]:
+            self._insert(due)
+        database.init_db()
+        assert self._due_dates() == ["2026-05-10", "2026-05-10", "2026-05-10", "2026-05-10", "5月上旬", None]
+        # 2回目は何も変わらない
+        with database.get_connection() as conn:
+            assert database._normalize_stored_due_dates(conn) == 0
+
+    def test_resent_old_task_is_reminded(self, setup_db):
+        """旧形式で保存されていたタスクも、起動後は当日リマインドの対象になり、再送で重複しない"""
+        # 基準日を固定する（翌日 2026-05-09 は月日が1桁なので旧形式との違いも分かりやすい）
+        today = date(2026, 5, 8)
+        d = date(2026, 5, 9)
+        # 区切りを "/" にして、月日が2桁の日でも必ず正規形と違う文字列にする
+        old_format = f"{d.year}/{d.month}/{d.day}"
+        assert old_format != d.isoformat()
+        print_id = save_print("user1", "テスト", "テスト要約")
+        save_tasks(print_id, "user1", [{"title": "運動会", "due_date": old_format, "task_type": "event"}])
+        database.init_db()
+        assert find_duplicate_task("user1", "運動会", d.isoformat()) is not None
+        titles = [t["title"] for t in database.get_tasks_for_reminder(days_before=1, today=today)]
+        assert titles == ["運動会"]

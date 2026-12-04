@@ -9,6 +9,9 @@ import json
 import re
 from pathlib import Path
 from contextlib import contextmanager
+from datetime import date, timedelta
+
+from dates import normalize_iso_date, today_jst
 
 DB_PATH = Path(os.getenv("DB_PATH", "school_prints.db"))
 
@@ -63,7 +66,26 @@ def init_db():
             conn.execute("ALTER TABLE tasks ADD COLUMN calendar_event_id TEXT")
         except sqlite3.OperationalError:
             pass  # カラム既存ならスキップ
+        _normalize_stored_due_dates(conn)
     print("✅ データベース初期化完了")
+
+
+def _normalize_stored_due_dates(conn) -> int:
+    """保存済みの due_date を "YYYY-MM-DD" に揃える（マイグレーション）。更新した件数を返す
+
+    抽出時に正規化する前は "2027-5-1" や " 2027-05-01" のまま保存されていた。リマインドや
+    タスク一覧は due_date を文字列のまま SQL で比べるため、この形のままだと当日リマインドから
+    漏れる。年月日として読めない値は情報を失わないよう触らない。正規形の行は変わらないので、
+    起動のたびに実行しても結果は同じ。
+    """
+    rows = conn.execute("SELECT id, due_date FROM tasks WHERE due_date IS NOT NULL").fetchall()
+    updates = []
+    for row in rows:
+        normalized = normalize_iso_date(row["due_date"])
+        if normalized and normalized != row["due_date"]:
+            updates.append((normalized, row["id"]))
+    conn.executemany("UPDATE tasks SET due_date = ? WHERE id = ?", updates)
+    return len(updates)
 
 
 @contextmanager
@@ -246,17 +268,25 @@ def find_duplicate_task(user_id: str, title: str, due_date: str | None) -> dict 
     """
     if not due_date:
         return None
+    # 抽出側の due_date は正規形に揃えてから渡されるが、以前に保存した行には "2027-5-1" のような
+    # 表記ゆれが残りうる。SQL の完全一致では再送時に見逃して二重登録になるため、同じ規則で
+    # 正規化してから比べる（読めない値同士は元の文字列で比べる）
+    wanted = normalize_iso_date(due_date) or due_date
     with get_connection() as conn:
-        row = conn.execute(
+        rows = conn.execute(
             """SELECT id, print_id, title, description, due_date, task_type,
                       target_grades, dismissal_times,
                       is_registered_to_calendar, calendar_event_id
                FROM tasks
-               WHERE user_id = ? AND title = ? AND due_date = ?
-               LIMIT 1""",
-            (user_id, title, due_date),
-        ).fetchone()
-        return _deserialize_task(row) if row else None
+               WHERE user_id = ? AND title = ? AND due_date IS NOT NULL
+               ORDER BY id""",
+            (user_id, title),
+        ).fetchall()
+    for row in rows:
+        stored = row["due_date"]
+        if (normalize_iso_date(stored) or stored) == wanted:
+            return _deserialize_task(row)
+    return None
 
 
 def mark_task_registered(task_id: int, calendar_event_id: str | None = None):
@@ -317,15 +347,21 @@ def set_calendar_mode(user_id: str, mode: str) -> None:
         )
 
 
-def get_tasks_for_reminder(days_before: int = 1) -> list[dict]:
+def get_tasks_for_reminder(days_before: int = 1, today: date | None = None) -> list[dict]:
+    """today（省略時は JST の今日）から days_before 日後が期限の、未リマインドのタスクを返す
+
+    基準日は Python 側で決めて渡す。テストで基準日を固定でき、SQLite の date('now') と
+    Python の時刻が日付の変わり目でずれることもない。
+    """
+    target = ((today or today_jst()) + timedelta(days=days_before)).isoformat()
     with get_connection() as conn:
         rows = conn.execute(
             """SELECT t.id, t.user_id, t.title, t.description, t.due_date,
                       t.task_type, t.target_grades, t.dismissal_times
                FROM tasks t
-               WHERE t.due_date = date('now', '+9 hours', '+' || ? || ' days') AND t.is_reminded = 0
+               WHERE t.due_date = ? AND t.is_reminded = 0
                ORDER BY t.due_date ASC""",
-            (days_before,),
+            (target,),
         ).fetchall()
         return [_deserialize_task(row) for row in rows]
 
@@ -336,6 +372,43 @@ def mark_task_reminded(task_id: int):
 
 
 # === 学年マッチングヘルパー ===
+
+def purge_old_records(cutoff: date) -> tuple[int, int]:
+    """cutoff より前の古いタスクとプリントを物理削除する。Returns: (削除タスク数, 削除プリント数)
+
+    - tasks: due_date が cutoff より前のもの。due_date は " 2027-05-01" や "2027-5-1" のような
+      表記ゆれも年月日として読んで判定する（文字列のまま比べると、未来の予定が古いと判定されるため）。
+      日付がないタスクと、年月日として読めない due_date のタスクは作成日（JST）で判定する。
+      読めない値は予定日がわからないので、保存期間を過ぎたら消す（データを持ち続けないことを優先）
+    - prints: 作成日（JST）が cutoff より前で、紐づくタスクが1件も残っていないもの
+      （未来の予定を含むプリントは、その予定が消えるまで検索できるよう残す）
+    Google カレンダーの予定は保護者の記録として残すため、ここでは触らない。
+    """
+    cutoff_iso = cutoff.isoformat()
+    with get_connection() as conn:
+        rows = conn.execute(
+            "SELECT id, due_date, date(created_at, '+9 hours') AS created_jst FROM tasks"
+        ).fetchall()
+        stale_ids = []
+        for row in rows:
+            due = normalize_iso_date(row["due_date"])
+            basis = due or row["created_jst"]
+            if basis is not None and basis < cutoff_iso:
+                stale_ids.append(row["id"])
+        # SQLite のバインド変数上限を避けるため分割して削除する
+        for i in range(0, len(stale_ids), 500):
+            chunk = stale_ids[i:i + 500]
+            conn.execute(
+                f"DELETE FROM tasks WHERE id IN ({','.join('?' * len(chunk))})", chunk
+            )
+        prints_deleted = conn.execute(
+            """DELETE FROM prints
+               WHERE date(created_at, '+9 hours') < ?
+                 AND NOT EXISTS (SELECT 1 FROM tasks WHERE tasks.print_id = prints.id)""",
+            (cutoff_iso,),
+        ).rowcount
+    return len(stale_ids), prints_deleted
+
 
 def _extract_grade_number(grade: str) -> int | None:
     match = re.search(r"(\d+)", grade)

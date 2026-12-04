@@ -67,22 +67,24 @@ scheduler.py — APScheduler jobs (daily reminders, April grade advance)
 - `main.py` — FastAPI app, env validation, webhook endpoint (`/callback`), lifespan (inits DB, starts scheduler). Webhook events run as background tasks so LINE gets a 200 before Gemini analysis finishes (avoids 499 timeouts on heavy PDFs).
 - `line_handler.py` — Message routing (image/PDF/text), postback handling (Quick Reply buttons), child management commands, calendar mode settings, response formatting
 - `line_client.py` — reply / push / Quick Reply / content download wrappers around LINE Messaging API (lazy-initialized async client)
-- `gemini_client.py` — Gemini 2.5 Flash calls; extracts grade, tasks, events, notes as structured JSON. Each task also carries `source_text` (short quote of the print text the date was read from) and `weekday_on_print` (the weekday printed next to it, normalized to one of 月〜日 or `None`); `_normalize_task` makes these fields safe to display. "Today" in the prompt is computed in JST.
+- `gemini_client.py` — Gemini 2.5 Flash calls; extracts grade, tasks, events, notes as structured JSON. Each task also carries `source_text` (short quote of the print text the date was read from) and `weekday_on_print` (the weekday printed next to it, normalized to one of 月〜日 or `None`); `_normalize_task` makes these fields safe to display and canonicalizes `due_date` to `YYYY-MM-DD` when it is readable (unreadable strings are kept as-is, blank ones become `None`). "Today" in the prompt is computed in JST.
 - `verification.py` — `check_tasks(tasks)` returns per-task ⚠️ warnings, no I/O: printed weekday vs. `due_date` weekday (suggests the matching date within ±3 days), the same print row read onto two consecutive days (identical `source_text`; without it, identical title + description + dismissal times), and a `due_date` more than 60 days past / 400 days ahead (year misread). Runs on the whole Gemini result in `_save_and_reply`, before duplicate filtering.
-- `dates.py` — `JST`, `today_jst()`, `weekday_ja()`, `format_date_ja()` (`"11/5(木)"`, year shown only when it differs from the current year)
+- `dates.py` — `JST`, `today_jst()`, `fiscal_year_start()` (April-based school year), `weekday_ja()`, `format_date_ja()` (`"11/5(木)"`, year shown only when it differs from the current year)
 - `google_calendar.py` — Registers tasks via Google Calendar API v3 (`googleapiclient`), with duplicate-event check. `RefreshError` (e.g. `invalid_grant`) is caught both in `_get_credentials` and around the API calls in `register_task_to_calendar` — the stored credentials JSON has no `expiry`, so in practice the refresh happens on a 401 inside `.execute()` — so calendar failures don't abort PDF analysis. All-day events use an exclusive `end.date` (due_date + 1 day).
-- `database.py` — SQLite CRUD; grade-matching logic for filtering tasks by child's grade; per-user calendar mode
-- `scheduler.py` — APScheduler cron jobs pinned to JST (independent of host time zone): 7:00 AM JST daily reminders per child; April 1 9:00 AM JST automatic grade advance
+- `database.py` — SQLite CRUD; grade-matching logic for filtering tasks by child's grade; per-user calendar mode. `find_duplicate_task` compares `due_date` after `dates.normalize_iso_date` on both sides, so rows saved before extraction was canonicalized (`2027-5-1`) still match a re-sent print (unreadable values are compared as-is)
+- `scheduler.py` — APScheduler cron jobs pinned to JST (independent of host time zone): 7:00 AM JST daily reminders per child; April 1 9:00 AM JST automatic grade advance; 3:00 AM JST daily purge of data older than the previous school year (see Data retention)
 
 ## Database Schema
 
-Four SQLite tables (created in `database.py:init_db`; new columns are added via `ALTER TABLE` migrations there):
+Four SQLite tables (created in `database.py:init_db`; new columns are added via `ALTER TABLE` migrations there, and `_normalize_stored_due_dates` rewrites readable `due_date` values saved before canonicalization to `YYYY-MM-DD` — reminders and task lists compare `due_date` as strings in SQL):
 - **prints** — Raw document records (user_id, grade, original_text, summary)
 - **tasks** — Extracted items (print_id, title, description, due_date, task_type, target_grades JSON, dismissal_times JSON, is_registered_to_calendar, calendar_event_id, is_reminded)
 - **children** — Registered child profiles (user_id, name, grade)
 - **user_settings** — Per-user settings (user_id, calendar_mode: `auto` / `off` / `ask`, default `auto`)
 
 `target_grades` and `dismissal_times` are stored as JSON strings to support multi-grade documents.
+
+**Data retention.** `database.purge_old_records(cutoff)` physically deletes tasks with `due_date` before the start of the previous school year (`due_date` is read leniently with `dates.normalize_iso_date` — `" 2027-05-01"` or `2027-5-1` would sort as old if compared as strings; tasks with no `due_date` or an unreadable one are judged by `created_at` in JST, so they too go once the retention period passes) and prints created before it that no longer have any tasks. The current and previous school years are kept so `find_duplicate_task` still catches a re-sent print from last year (otherwise it would be re-registered to the calendar) and `全タスク` can look back. Google Calendar events are never touched. The job runs daily so a missed April 1 run catches up; with a fixed cutoff it is idempotent.
 
 ## Key Domain Logic
 
