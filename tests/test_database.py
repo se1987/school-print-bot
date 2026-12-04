@@ -6,6 +6,8 @@ database.py のテスト
 
 from datetime import date
 
+import pytest
+
 import database
 from database import (
     _extract_grade_number,
@@ -188,6 +190,25 @@ class TestFindDuplicateTask:
 
     def test_none_due_date_returns_none(self, setup_db):
         assert find_duplicate_task("user1", "運動会", None) is None
+
+    @pytest.mark.parametrize("stored", ["2026-5-10", "2026/05/10", " 2026-05-10", "2026-05-10"])
+    def test_matches_stored_noncanonical_date(self, setup_db, stored):
+        """正規化前に保存された表記ゆれの行も、正規形の日付で重複として見つける"""
+        print_id = save_print("user1", "テスト", "テスト要約")
+        save_tasks(print_id, "user1", [
+            {"title": "運動会", "due_date": stored, "task_type": "event"},
+        ])
+        result = find_duplicate_task("user1", "運動会", "2026-05-10")
+        assert result is not None
+        assert result["due_date"] == stored
+
+    def test_unreadable_dates_compared_as_is(self, setup_db):
+        print_id = save_print("user1", "テスト", "テスト要約")
+        save_tasks(print_id, "user1", [
+            {"title": "運動会", "due_date": "5月上旬", "task_type": "event"},
+        ])
+        assert find_duplicate_task("user1", "運動会", "5月上旬") is not None
+        assert find_duplicate_task("user1", "運動会", "5月下旬") is None
 
 
 class TestMarkTaskRegistered:

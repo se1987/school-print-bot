@@ -249,17 +249,25 @@ def find_duplicate_task(user_id: str, title: str, due_date: str | None) -> dict 
     """
     if not due_date:
         return None
+    # 抽出側の due_date は正規形に揃えてから渡されるが、以前に保存した行には "2027-5-1" のような
+    # 表記ゆれが残りうる。SQL の完全一致では再送時に見逃して二重登録になるため、同じ規則で
+    # 正規化してから比べる（読めない値同士は元の文字列で比べる）
+    wanted = normalize_iso_date(due_date) or due_date
     with get_connection() as conn:
-        row = conn.execute(
+        rows = conn.execute(
             """SELECT id, print_id, title, description, due_date, task_type,
                       target_grades, dismissal_times,
                       is_registered_to_calendar, calendar_event_id
                FROM tasks
-               WHERE user_id = ? AND title = ? AND due_date = ?
-               LIMIT 1""",
-            (user_id, title, due_date),
-        ).fetchone()
-        return _deserialize_task(row) if row else None
+               WHERE user_id = ? AND title = ? AND due_date IS NOT NULL
+               ORDER BY id""",
+            (user_id, title),
+        ).fetchall()
+    for row in rows:
+        stored = row["due_date"]
+        if (normalize_iso_date(stored) or stored) == wanted:
+            return _deserialize_task(row)
+    return None
 
 
 def mark_task_registered(task_id: int, calendar_event_id: str | None = None):
