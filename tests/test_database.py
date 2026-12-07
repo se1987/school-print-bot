@@ -445,3 +445,17 @@ class TestNormalizeStoredDueDates:
         assert find_duplicate_task("user1", "運動会", d.isoformat()) is not None
         titles = [t["title"] for t in database.get_tasks_for_reminder(days_before=1, today=today)]
         assert titles == ["運動会"]
+
+
+class TestReminderTargets:
+    def test_task_notified_as_tomorrow_is_shown_again_today(self, setup_db):
+        """前日に「明日の予定」として通知したタスクも、当日は「今日の予定」に出る"""
+        print_id = save_print("user1", "テスト", "テスト要約")
+        save_tasks(print_id, "user1", [{"title": "遠足", "due_date": "2026-12-02", "task_type": "event"}])
+
+        tomorrow = database.get_tasks_for_reminder(days_before=1, today=date(2026, 12, 1))
+        assert [t["title"] for t in tomorrow] == ["遠足"]
+        database.mark_task_reminded(tomorrow[0]["id"])
+
+        today = database.get_tasks_for_reminder(days_before=0, today=date(2026, 12, 2))
+        assert [t["title"] for t in today] == ["遠足"]

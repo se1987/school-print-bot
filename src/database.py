@@ -348,8 +348,10 @@ def set_calendar_mode(user_id: str, mode: str) -> None:
 
 
 def get_tasks_for_reminder(days_before: int = 1, today: date | None = None) -> list[dict]:
-    """today（省略時は JST の今日）から days_before 日後が期限の、未リマインドのタスクを返す
+    """today（省略時は JST の今日）から days_before 日後が期限のタスクを返す
 
+    is_reminded では絞り込まない。前日の朝に「明日の予定」として通知したタスクも、
+    当日の朝に「今日の予定」としてもう一度出すため（通知テストを送った日も同様）。
     基準日は Python 側で決めて渡す。テストで基準日を固定でき、SQLite の date('now') と
     Python の時刻が日付の変わり目でずれることもない。
     """
@@ -359,7 +361,7 @@ def get_tasks_for_reminder(days_before: int = 1, today: date | None = None) -> l
             """SELECT t.id, t.user_id, t.title, t.description, t.due_date,
                       t.task_type, t.target_grades, t.dismissal_times
                FROM tasks t
-               WHERE t.due_date = ? AND t.is_reminded = 0
+               WHERE t.due_date = ?
                ORDER BY t.due_date ASC""",
             (target,),
         ).fetchall()
